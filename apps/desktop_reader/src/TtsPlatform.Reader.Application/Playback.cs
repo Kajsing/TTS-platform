@@ -64,7 +64,9 @@ public sealed record PlaybackPerformanceEvent(
     bool? NextWindowAvailable = null,
     bool? DocumentComplete = null,
     PlaybackInteraction? Interaction = null,
-    string? Operation = null);
+    string? Operation = null,
+    int? ExpectedRowVersion = null,
+    int? ActualRowVersion = null);
 
 public interface IPlaybackPerformanceSink
 {
@@ -119,6 +121,7 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
     private ReaderDocument? _document;
     private ReaderCursor? _lastFullyPlayedCursor;
     private int? _positionRowVersion;
+    private SavePositionRequest? _unconfirmedPositionWrite;
     private bool _positionCompleted;
     private string? _voice;
     private string? _runId;
@@ -178,6 +181,7 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
                     document.Id,
                     cancellationToken).ConfigureAwait(false))?.RowVersion ?? 0;
                 _positionCompleted = false;
+                _unconfirmedPositionWrite = null;
             }
             else if (_lastFullyPlayedCursor is null ||
                 !string.Equals(_lastFullyPlayedCursor.DocumentId, document.Id, StringComparison.Ordinal) ||
@@ -190,7 +194,9 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
                     .ConfigureAwait(false);
                 _positionRowVersion = position?.RowVersion ?? 0;
                 _positionCompleted = position?.Completed ?? false;
+                _unconfirmedPositionWrite = null;
             }
+            await ReconcilePositionWriteAsync(cancellationToken).ConfigureAwait(false);
             if (startCursor is null && _positionCompleted)
             {
                 startMode = "restart_after_completion";
@@ -636,6 +642,7 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
         _document = null;
         _lastFullyPlayedCursor = null;
         _positionRowVersion = null;
+        _unconfirmedPositionWrite = null;
         _positionCompleted = false;
         _runTask = null;
         _runCancellation?.Dispose();
@@ -706,21 +713,34 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
         }
 
         ReaderPosition saved;
+        SavePositionRequest? request = null;
+        var operation = "read_position";
         try
         {
+            await ReconcilePositionWriteAsync(cancellationToken).ConfigureAwait(false);
+            request = new SavePositionRequest(
+                cursor,
+                PipelineVersion: 1,
+                RulesVersion: 1,
+                Completed: completed,
+                ExpectedRowVersion: _positionRowVersion ?? 0);
+            operation = "save_position";
+            // Cancellation or a lost reply cannot tell us whether the server
+            // committed. Keep this exact intent until it is acknowledged.
+            _unconfirmedPositionWrite = request;
             saved = await _serviceClient.SavePositionAsync(
                 document.Id,
-                new SavePositionRequest(
-                    cursor,
-                    PipelineVersion: 1,
-                    RulesVersion: 1,
-                    Completed: completed,
-                    ExpectedRowVersion: _positionRowVersion ?? 0),
+                request,
                 cancellationToken).ConfigureAwait(false);
+            _unconfirmedPositionWrite = null;
         }
         catch (Exception exception) when (exception is ReaderApiException or ReaderServiceUnavailableException)
         {
             var api = exception as ReaderApiException;
+            // An authoritative rejection did not apply this write. Transport
+            // failures and 5xx replies can still hide a successful commit.
+            if (operation == "save_position" && api is { StatusCode: < 500 })
+                _unconfirmedPositionWrite = null;
             RecordPerformance(new PlaybackPerformanceEvent(
                 "playback_operation_failed",
                 DocumentId: document.Id,
@@ -730,11 +750,56 @@ public sealed class ReaderPlaybackCoordinator : IAsyncDisposable
                 ErrorCode: NormalizeDiagnosticCode(api?.ErrorType ?? exception.GetType().Name),
                 StatusCode: api?.StatusCode,
                 RequestId: api?.RequestId,
-                Operation: "save_position"));
+                Operation: operation,
+                ExpectedRowVersion: request?.ExpectedRowVersion));
+            if (api is { ErrorType: "reader_revision_conflict" })
+                throw new ReaderApiException(api.ErrorType,
+                    "The saved listening position changed elsewhere. Reopen the article before resuming.",
+                    api.StatusCode, api.RequestId, api.Details);
             throw;
         }
         _positionRowVersion = saved.RowVersion;
         _positionCompleted = completed;
+    }
+
+    private async Task ReconcilePositionWriteAsync(CancellationToken cancellationToken)
+    {
+        var pending = _unconfirmedPositionWrite;
+        if (pending is null) return;
+        if (_document?.Id != pending.Cursor.DocumentId)
+        {
+            _unconfirmedPositionWrite = null;
+            return;
+        }
+        var current = await _serviceClient.GetPositionAsync(pending.Cursor.DocumentId, cancellationToken)
+            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var expected = pending.ExpectedRowVersion ?? 0;
+        var actual = current?.RowVersion ?? 0;
+        if (current is not null && (current.DocumentId != pending.Cursor.DocumentId || current.Cursor is null || actual < 1))
+            throw new ReaderApiException("reader_invalid_position", "The service returned an invalid listening position.", 502);
+        var confirmed = current is not null && (long)actual == (long)expected + 1 &&
+            current.Cursor == pending.Cursor && current.VoiceProfileId == pending.VoiceProfileId &&
+            current.PipelineVersion == pending.PipelineVersion && current.RulesVersion == pending.RulesVersion &&
+            current.Completed == pending.Completed;
+        if (!confirmed && actual != expected)
+        {
+            RecordPerformance(new PlaybackPerformanceEvent("position_write_conflict",
+                DocumentId: pending.Cursor.DocumentId, Operation: "read_position",
+                ErrorCode: "reader_revision_conflict", StatusCode: 409,
+                ExpectedRowVersion: expected, ActualRowVersion: actual));
+            throw new ReaderApiException("reader_revision_conflict",
+                "The saved listening position changed elsewhere. Reopen the article before resuming.", 409);
+        }
+        _positionRowVersion = actual;
+        if (confirmed) _positionCompleted = current!.Completed;
+        _unconfirmedPositionWrite = null;
+        RecordPerformance(new PlaybackPerformanceEvent(
+            confirmed ? "position_write_confirmed" : "position_write_not_committed",
+            DocumentId: pending.Cursor.DocumentId, Operation: "read_position",
+            ExpectedRowVersion: expected, ActualRowVersion: actual));
+        // Never replace heard progress with the read-back cursor and never
+        // resend an uncertain write. Any later normal save still uses CAS.
     }
 
     private void SetState(ReaderPlaybackState state, string? message = null)

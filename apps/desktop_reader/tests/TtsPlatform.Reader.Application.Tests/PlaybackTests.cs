@@ -9,6 +9,155 @@ namespace TtsPlatform.Reader.Application.Tests;
 public sealed class PlaybackTests
 {
     [Fact]
+    public async Task Pause_recovers_position_commit_whose_response_was_cancelled_before_resume()
+    {
+        var service = new CasPlaybackService(FirstPositionReply.CommitThenWaitForCancellation);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await service.FirstAttemptReady.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(3, service.Position?.Cursor.CharacterOffset);
+        await playback.PauseAsync();
+        Assert.Equal(ReaderPlaybackState.Paused, playback.State);
+        Assert.Equal(2, service.PositionReads);
+        Assert.Equal(new int?[] { 0, 1 }, service.Attempts.Select(request => request.ExpectedRowVersion));
+        Assert.Equal(0, service.Conflicts);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Completed);
+        Assert.Equal(3, streams.Requests[1].Cursor.CharacterOffset);
+        Assert.Equal(0, service.Conflicts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Explicit_play_recovers_an_exact_position_commit_after_a_lost_or_server_error_reply(bool serverError)
+    {
+        var service = new CasPlaybackService(serverError
+            ? FirstPositionReply.CommitThenServerError : FirstPositionReply.CommitThenLoseReply);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        Assert.Equal(1, service.Position?.RowVersion);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+        Assert.Single(service.Attempts); // The failed write is never blindly retried.
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Completed);
+        Assert.Equal(2, service.PositionReads);
+        Assert.Equal(new int?[] { 0, 1 }, service.Attempts.Select(request => request.ExpectedRowVersion));
+        Assert.Equal(3, streams.Requests[1].Cursor.CharacterOffset);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+        Assert.Equal(0, service.Conflicts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_uncertain_write_that_did_not_commit_keeps_the_original_cas_version(bool cancelResponse)
+    {
+        var service = new CasPlaybackService(cancelResponse
+            ? FirstPositionReply.CancelWithoutCommit : FirstPositionReply.LoseReplyWithoutCommit);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await service.FirstAttemptReady.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (cancelResponse) await playback.PauseAsync();
+        else await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Completed);
+        Assert.Equal(2, service.PositionReads);
+        Assert.Equal(0, service.Attempts[0].ExpectedRowVersion);
+        Assert.Equal(0, service.Attempts[1].ExpectedRowVersion);
+        Assert.Equal(3, streams.Requests[1].Cursor.CharacterOffset);
+        Assert.Equal(0, service.Conflicts);
+    }
+
+    [Theory]
+    [InlineData("offset")]
+    [InlineData("block")]
+    [InlineData("revision")]
+    [InlineData("segment")]
+    [InlineData("voice")]
+    [InlineData("pipeline")]
+    [InlineData("rules")]
+    [InlineData("completed")]
+    public async Task Uncertain_write_readback_cannot_adopt_a_different_payload_or_advance_unheard_text(string changedField)
+    {
+        var service = new CasPlaybackService(FirstPositionReply.LoseReplyWithoutCommit);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        var pending = Assert.Single(service.Attempts);
+        var foreign = CasPlaybackService.PositionFor(pending, 1);
+        foreign = changedField switch
+        {
+            "offset" => foreign with { Cursor = foreign.Cursor with { CharacterOffset = 6 } },
+            "block" => foreign with { Cursor = foreign.Cursor with { BlockId = "block-1", BlockOrdinal = 1 } },
+            "revision" => foreign with { Cursor = foreign.Cursor with { ContentRevision = 2 } },
+            "segment" => foreign with { Cursor = foreign.Cursor with { SegmentIndex = 1 } },
+            "voice" => foreign with { VoiceProfileId = "foreign-profile" },
+            "pipeline" => foreign with { PipelineVersion = 2 },
+            "rules" => foreign with { RulesVersion = 2 },
+            "completed" => foreign with { Completed = true },
+            _ => throw new InvalidOperationException(),
+        };
+        service.Position = foreign; // A separate writer commits while our response is uncertain.
+        var conflict = await Assert.ThrowsAsync<ReaderApiException>(() => playback.PlayAsync(Document()));
+        Assert.Equal("reader_revision_conflict", conflict.ErrorType);
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(2, service.PositionReads);
+        Assert.Single(service.Attempts); // Reconciliation must reject before another PUT.
+        Assert.Empty(service.SavedPositions);
+        Assert.Equal(foreign, service.Position);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+        Assert.Single(streams.Requests); // Foreign progress is rejected before any new audio starts.
+    }
+
+    [Fact]
+    public async Task Uncertain_write_readback_cannot_adopt_multiple_version_advances_even_with_the_same_payload()
+    {
+        var service = new CasPlaybackService(FirstPositionReply.CommitThenLoseReply);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        service.Position = service.Position! with { RowVersion = 2 };
+        var foreign = service.Position;
+        var conflict = await Assert.ThrowsAsync<ReaderApiException>(() => playback.PlayAsync(Document()));
+        Assert.Equal("reader_revision_conflict", conflict.ErrorType);
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(2, service.PositionReads);
+        Assert.Single(service.Attempts);
+        Assert.Single(service.SavedPositions);
+        Assert.Equal(foreign, service.Position);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+        Assert.Single(streams.Requests);
+    }
+
+    [Fact]
+    public async Task A_genuine_position_conflict_does_not_authorize_readback_rebase_or_overwrite()
+    {
+        var service = new CasPlaybackService(FirstPositionReply.KnownConflict);
+        var streams = new FakeStreamClient(PartialHeardWindow, request => CompletedSession(request));
+        await using var playback = new ReaderPlaybackCoordinator(service, streams, new FakeAudioOutput());
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        var foreign = service.Position;
+        Assert.Equal(6, foreign?.Cursor.CharacterOffset);
+        await playback.PlayAsync(Document());
+        await WaitUntilAsync(() => playback.State == ReaderPlaybackState.Faulted);
+        Assert.Equal(1, service.PositionReads);
+        Assert.Equal(2, service.Conflicts);
+        Assert.Equal(new int?[] { 0, 0 }, service.Attempts.Select(request => request.ExpectedRowVersion));
+        Assert.Empty(service.SavedPositions);
+        Assert.Equal(foreign, service.Position);
+        Assert.Equal(3, playback.LastFullyPlayedCursor?.CharacterOffset);
+    }
+
+    [Fact]
     public async Task Audio_failure_faults_safely_and_retry_resumes_from_heard_not_queued_text()
     {
         var service = new PlaybackService();
@@ -397,6 +546,13 @@ public sealed class PlaybackTests
         Assert.Equal(0, streams.Requests[0].Cursor.CharacterOffset);
     }
 
+    private static FakeStreamSession PartialHeardWindow(ReaderStreamStartRequest request) => new(
+    [
+        Started(request),
+        Packet(request, 0, request.Cursor.CharacterOffset, 3),
+        new ReaderStreamDone("stream", Cursor(request, 3), false, true),
+    ]);
+
     private static FakeStreamSession SessionWithPackets(
         ReaderStreamStartRequest request,
         bool includeSecondPacket)
@@ -499,17 +655,17 @@ public sealed class PlaybackTests
         }
     }
 
-    private sealed class PlaybackService : IReaderServiceClient
+    private class PlaybackService : IReaderServiceClient
     {
         public List<SavePositionRequest> SavedPositions { get; } = [];
         public ReaderPosition? Position { get; set; }
         public Exception? SaveError { get; set; }
 
-        public Task<ReaderPosition?> GetPositionAsync(
+        public virtual Task<ReaderPosition?> GetPositionAsync(
             string documentId,
             CancellationToken cancellationToken = default) => Task.FromResult(Position);
 
-        public Task<ReaderPosition> SavePositionAsync(
+        public virtual Task<ReaderPosition> SavePositionAsync(
             string documentId,
             SavePositionRequest request,
             CancellationToken cancellationToken = default)
@@ -545,6 +701,82 @@ public sealed class PlaybackTests
         public Task<MutationResponse> UndoAsync(string documentId, ExpectedVersionRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<MutationResponse> RedoAsync(string documentId, ExpectedVersionRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<byte[]> SynthesizeAsync(EphemeralSynthesisRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private enum FirstPositionReply
+    {
+        CommitThenWaitForCancellation,
+        CommitThenLoseReply,
+        LoseReplyWithoutCommit,
+        CancelWithoutCommit,
+        CommitThenServerError,
+        KnownConflict,
+    }
+
+    private sealed class CasPlaybackService(FirstPositionReply firstReply) : PlaybackService
+    {
+        private readonly object _gate = new();
+        public List<SavePositionRequest> Attempts { get; } = [];
+        public int PositionReads { get; private set; }
+        public int Conflicts { get; private set; }
+        public TaskCompletionSource FirstAttemptReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<ReaderPosition?> GetPositionAsync(string documentId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                PositionReads++;
+                return Task.FromResult(Position);
+            }
+        }
+
+        public override async Task<ReaderPosition> SavePositionAsync(string documentId, SavePositionRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            bool first;
+            ReaderPosition? saved;
+            lock (_gate)
+            {
+                Attempts.Add(request);
+                first = Attempts.Count == 1;
+                if (first && firstReply == FirstPositionReply.KnownConflict)
+                    Position = PositionFor(request, 1) with { Cursor = request.Cursor with { CharacterOffset = 6 } };
+                var actual = Position?.RowVersion ?? 0;
+                if (request.ExpectedRowVersion != actual)
+                {
+                    Conflicts++;
+                    throw Conflict(request.ExpectedRowVersion ?? 0, actual);
+                }
+                if (first && firstReply is FirstPositionReply.LoseReplyWithoutCommit or FirstPositionReply.CancelWithoutCommit)
+                    saved = null;
+                else
+                {
+                    saved = PositionFor(request, actual + 1);
+                    Position = saved;
+                    SavedPositions.Add(request);
+                }
+            }
+            if (first)
+            {
+                FirstAttemptReady.TrySetResult();
+                if (firstReply is FirstPositionReply.CommitThenWaitForCancellation or FirstPositionReply.CancelWithoutCommit)
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                if (firstReply is FirstPositionReply.CommitThenLoseReply or FirstPositionReply.LoseReplyWithoutCommit)
+                    throw new ReaderServiceUnavailableException("The position response was lost.");
+                if (firstReply == FirstPositionReply.CommitThenServerError)
+                    throw new ReaderApiException("synthetic_server_error", "The position response failed.", 500);
+            }
+            return saved!;
+        }
+
+        public static ReaderPosition PositionFor(SavePositionRequest request, int rowVersion) => new(
+            request.Cursor.DocumentId, request.Cursor, request.VoiceProfileId, request.PipelineVersion,
+            request.RulesVersion, DateTimeOffset.UtcNow, request.Completed, rowVersion);
+
+        private static ReaderApiException Conflict(int expected, int actual) => new(
+            "reader_revision_conflict", "The Reader entity was changed by another operation.", 409,
+            details: new Dictionary<string, object?> { ["expected_row_version"] = expected, ["actual_row_version"] = actual });
     }
 
     private sealed class FakeStreamClient(params Func<ReaderStreamStartRequest, FakeStreamSession>[] factories)

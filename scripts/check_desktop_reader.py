@@ -644,6 +644,46 @@ def _check_live_request_budgets(
     return payload
 
 
+def _check_live_position_recovery(
+    repo_root: Path, dotnet: Path, temporary: Path
+) -> dict[str, object]:
+    smoke_dll = (
+        repo_root
+        / "apps/desktop_reader/tools/TtsPlatform.Reader.Client.Smoke"
+        / "bin/Release/net10.0/TtsPlatform.Reader.Client.Smoke.dll"
+    )
+    with _live_reader_service(repo_root, temporary / "position-recovery") as (base_url, token_path):
+        environment = os.environ.copy()
+        environment["TTS_PLATFORM_POSITION_RECOVERY_SMOKE"] = "1"
+        output = _run(
+            [str(dotnet), str(smoke_dll), base_url, str(token_path)],
+            cwd=repo_root,
+            env=environment,
+            timeout=50,
+        )
+    payload = json.loads(output)
+    required = (
+        "committed_response_cancellation",
+        "exact_position_readback",
+        "resumed_real_stream",
+        "fully_played_cursor_preserved",
+        "foreign_writer_preserved",
+        "genuine_service_cas_conflict",
+    )
+    if not all(payload.get(key) is True for key in required) or (
+        payload.get("successful_pause_readbacks") != 1
+        or payload.get("successful_pause_put_versions") != [0, 1]
+        or payload.get("foreign_pause_readbacks") != 1
+        or payload.get("foreign_pause_put_versions") != [0]
+        or not isinstance(payload.get("resumed_pcm_bytes"), int)
+        or payload["resumed_pcm_bytes"] <= 0
+    ):
+        raise DesktopReaderCheckError(
+            "The compiled client did not confirm bounded position recovery."
+        )
+    return payload
+
+
 def _check_live_document_calls(repo_root: Path, dotnet: Path, temporary: Path) -> dict[str, object]:
     smoke_dll = (
         repo_root
@@ -1107,6 +1147,7 @@ def main() -> int:
             temporary = Path(temporary_value)
             live_paging = _check_live_paging(repo_root, dotnet, temporary)
             request_budgets = _check_live_request_budgets(repo_root, dotnet, temporary)
+            position_recovery = _check_live_position_recovery(repo_root, dotnet, temporary)
             document_calls = _check_live_document_calls(repo_root, dotnet, temporary)
             preview_snapshot = _check_preview_snapshot(repo_root, temporary)
             windows_audio = _check_windows_audio(
@@ -1128,6 +1169,7 @@ def main() -> int:
                     "dotnet": str(dotnet),
                     "live_paging": live_paging,
                     "request_budgets": request_budgets,
+                    "position_recovery": position_recovery,
                     "document_calls": document_calls,
                     "preview_snapshot": preview_snapshot,
                     "windows_audio": windows_audio,

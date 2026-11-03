@@ -4,6 +4,34 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Completed playback-position recovery fix (2026-11-03): live diagnostics and
+  authenticated readback confirm a position PUT committed just before Pause
+  cancelled its response. The stale desktop version then faulted periodic saves
+  and stopped speech mid-chunk on repeated Play. A failing strict-CAS regression
+  reproduced the issue. The coordinator now retains uncertain write intent and
+  performs one readback before another flush/replay: acknowledge only exact
+  submitted payload + expected version increment; unchanged version keeps CAS,
+  while foreign progress/version jumps remain conflicts. No blind PUT retry or
+  heard-cursor advancement. Genuine conflicts keep type/status/request ID with
+  clearer listening-position wording; diagnostics add safe numeric versions.
+  Validation: 1,062 Python passes /3 optional skips, 494 .NET passes, Ruff,
+  scoped whitespace, zero-warning Release build and 21 payload contracts.
+  Fifteen new cases cover lost/cancelled/500/uncommitted replies and foreign
+  writes. Real isolated HTTP/WS proves a committed-but-cancelled reply, one
+  Pause readback, PUT versions [0,1], resumed 83,424 PCM bytes and no409; a real
+  foreign writer's version2 remains untouched, with no extra PUT. Full desktop
+  checker passes this new acceptance plus existing budgets/search/chapters,
+  schema-13 preview integrity, portable packaging and WPF lifecycle. The first
+  packaging attempt hit a live DLL file lock; preserved failure evidence, then
+  passed after normal Reader close and verified idle tray termination.
+  Exact root-shortcut win-x64 runtime published; Application DLL SHA256 matches
+  the tested build. Service PIDs remain unchanged; no server restart, live source/
+  config rewrite or MANIFEST change. Production audible/global clipboard/hotkey
+  probes were not run. Computer-use launch was stopped by the user's physical
+  Escape; no fallback UI action was taken. Reader is installed but not reopened;
+  the owner should launch the normal shortcut. Policy/evidence:
+  `docs/reader_position_recovery.md` and `.logs/2026-11-03-reader-position-recovery.md`.
+  Existing parked tracks remain inactive.
 - Completed follow-up (2026-11-01): all three owner-selected tasks are finished:
   append scaling measurement, stale-plan cleanup and desktop single/batch part
   preview. Reader downtime was explicitly allowed. `docs/reader_desktop_import_parts.md`
