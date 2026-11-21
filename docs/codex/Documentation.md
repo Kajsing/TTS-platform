@@ -4,6 +4,16 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Completed an owner-requested, standalone Qwen3-TTS audition (2026-11-22).
+  The official 1.7B CustomVoice checkpoint rendered a 3m24s English scene with
+  Ryan as narrator, Serena as Mara, and Aiden as Elias on the RTX 5070 Ti.
+  The initial run took 460.5 seconds for 20 turns with 4.56 GiB peak reserved
+  by PyTorch. Two selected retakes reduced local Whisper differences from 15
+  to 11 in 547 words. FFmpeg decoded the final WAV successfully. Listening
+  acceptance and the full audiobook production plan remain open. The Windows
+  environment and generated audio are local. Setup, measurements, and replay
+  commands are in [the audition log](../../.logs/2026-11-22-qwen-customvoice-audition.md).
+
 - Completed playback-position recovery fix (2026-11-03): live diagnostics and
   authenticated readback confirm a position PUT committed just before Pause
   cancelled its response. The stale desktop version then faulted periodic saves
