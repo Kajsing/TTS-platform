@@ -58,3 +58,42 @@ Run the renderer in PowerShell.
     & "$runtime\venv\Scripts\python.exe" -X utf8 "$runtime\render_tea_party.py" $audition
 
 An unchanged rerun reuses the validated reference and take files.
+
+## Level-matched edition
+
+The owner reported uneven volume after listening to the initial audition.
+A second mix addresses that feedback using the original PCM and the 20
+recorded take boundaries. The raw voice synthesis and delivery directions
+are reusable across mixes.
+
+| Track | Original LUFS | Level-matched LUFS |
+| --- | ---: | ---: |
+| Narrator | -37.27 | -23.89 |
+| Alice | -21.90 | -23.87 |
+| March Hare | -36.77 | -23.72 |
+| Hatter | -23.23 | -24.00 |
+| Complete scene | -23.87 | -23.93 |
+
+Each role was measured from its concatenated speech and each turn was also
+measured individually. The processor applies role gain, then moves each
+line 60% toward the role target with a 3 dB cap on that extra adjustment.
+Per-line peak headroom and a final whole-scene gain keep the master below
+-2 dBTP. The target was the original scene's integrated loudness to support
+a same-level comparison. [FFmpeg loudnorm meter](https://ffmpeg.org/ffmpeg-filters.html#loudnorm)
+
+The spread between roles fell from 15.37 to 0.28 LU. The spread between
+lines fell from 20.05 to 2.52 LU. The verified export is 54.920354 seconds
+with 2,636,177 mono PCM16 frames at 48 kHz and -2.05 dBTP. The master decoded
+cleanly. Readback verified constant gain within each of the 20 takes, with
+a maximum difference of 1.053 PCM16 least significant bits. The silent
+gaps and original scene and Alice A/B hashes were preserved. A rerun produced
+an identical WAV. Listening acceptance of the new balance remains open.
+
+The normalizer is a standalone script in the same local pilot environment.
+The WAV and its per-role and per-line JSON report are in the audition folder.
+Run the mix in PowerShell.
+
+    $runtime = Join-Path $env:LOCALAPPDATA 'VoxCPMAudiobookPilot'
+    $audition = Join-Path $env:USERPROFILE 'Documents\Codex\2026-11-22\voxcpm-tea-party'
+    $output = Join-Path $audition 'a-mad-tea-party-level-matched.wav'
+    & "$runtime\venv\Scripts\python.exe" "$runtime\normalize_dialogue.py" $audition --output $output

@@ -4,6 +4,13 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Level-matched the local VoxCPM2 tea-party audition (2026-11-22) after
+  listening feedback. The four role levels went from a 15.37 LU spread to
+  0.28 LU, and the 20 line levels went from 20.05 to 2.52 LU. Program loudness
+  stayed within 0.06 LU of the original. Frame count, silent gaps, and linear
+  scaling within each take were verified. The resulting listening copy and
+  its measured report are local. [Method and playback evidence](../../.logs/2026-11-22-voxcpm2-tea-party-audition.md#level-matched-edition)
+
 - Completed a standalone VoxCPM2 audiobook audition (2026-11-22). The
   55-second passage from A Mad Tea-Party uses four designed role references and
   20 ordered takes. With Alice's text, reference, seed and settings held fixed,
