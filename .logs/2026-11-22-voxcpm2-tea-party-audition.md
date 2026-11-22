@@ -97,3 +97,26 @@ Run the mix in PowerShell.
     $audition = Join-Path $env:USERPROFILE 'Documents\Codex\2026-11-22\voxcpm-tea-party'
     $output = Join-Path $audition 'a-mad-tea-party-level-matched.wav'
     & "$runtime\venv\Scripts\python.exe" "$runtime\normalize_dialogue.py" $audition --output $output
+
+## Casting review
+
+The owner requested voice review before production and singled out the
+original March Hare. The local casting WAV contains the existing narrator,
+Alice and Hatter excerpts, then the original March Hare and candidates A,
+B and C. Each Hare candidate uses a distinct synthetic reference with
+the same two lines, directions, seeds, and synthesis parameters. The
+listening decision remains open.
+
+The review lasts 45.392 seconds and contains seven sections and 13 clips
+at 48 kHz mono PCM16. The individual clips are level-matched to a -24 LUFS
+target and span 0.51 LU. The final peak is -3.49 dBTP. FFmpeg decoded the
+whole WAV. Offline Whisper matched all eight Hare lines to the source
+words. The scene and Alice A/B files passed their original hash checks.
+
+The local audition folder contains cast-voice-audition.wav, its cue and
+reference report, and the transcription check. Run the audition in
+PowerShell after the original scene has been rendered.
+
+    $runtime = Join-Path $env:LOCALAPPDATA 'VoxCPMAudiobookPilot'
+    $audition = Join-Path $env:USERPROFILE 'Documents\Codex\2026-11-22\voxcpm-tea-party'
+    & "$runtime\venv\Scripts\python.exe" -X utf8 "$runtime\audition_cast.py" $audition

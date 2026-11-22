@@ -4,6 +4,13 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Prepared a 45-second level-matched VoxCPM2 casting review (2026-11-22).
+  It contains the three other roles, the original March Hare and three Hare
+  alternatives. The four Hare voices read the same two lines with matching
+  directions, seeds and sampling settings. All 13 clips fall within
+  0.51 LU of each other. Listening and cast approval remain open.
+  [Casting review and replay](../../.logs/2026-11-22-voxcpm2-tea-party-audition.md#casting-review)
+
 - Level-matched the local VoxCPM2 tea-party audition (2026-11-22) after
   listening feedback. The four role levels went from a 15.37 LU spread to
   0.28 LU, and the 20 line levels went from 20.05 to 2.52 LU. Program loudness
