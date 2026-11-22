@@ -4,6 +4,16 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Completed a standalone VoxCPM2 audiobook audition (2026-11-22). The
+  55-second passage from A Mad Tea-Party uses four designed role references and
+  20 ordered takes. With Alice's text, reference, seed and settings held fixed,
+  the neutral and indignant takes measured 2.926 and 2.560 seconds. Local
+  Whisper matched both takes to the same line. FFmpeg decoded both deliverables
+  successfully. The selected scene takes used 72.0 seconds of synthesis on
+  the RTX 5070 Ti. Listening acceptance and Reader integration remain open.
+  Environment, measurements, and replay are in
+  [the VoxCPM2 audition log](../../.logs/2026-11-22-voxcpm2-tea-party-audition.md).
+
 - Completed an owner-requested, standalone Qwen3-TTS audition (2026-11-22).
   The official 1.7B CustomVoice checkpoint rendered a 3m24s English scene with
   Ryan as narrator, Serena as Mara, and Aiden as Elias on the RTX 5070 Ti.
