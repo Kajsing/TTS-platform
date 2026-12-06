@@ -825,6 +825,18 @@ smoke must cover the relevant service/client contracts before release.
   Measurement is complete; search-index optimization remains a proposed separate
   follow-up, with no automatic activation or production change.
 
+## Reader story collections - proposed 2026-12-06
+
+The owner requested a plan for one library entry per story with transparent
+storage parts. See [the story collection plan](../reader_story_collections_plan.md).
+The implementation order is library and chapter navigation, then playback and
+resume, continuation imports, and reversible grouping of existing entries.
+
+- [ ] Implement and validate story navigation in an isolated workspace.
+- [ ] Validate playback handoff and resume across internal parts.
+- [ ] Route later chapter imports into the existing story.
+- [ ] Rehearse grouping and ungrouping; review the Battlemage and Headquarters pilot.
+
 ## Audiobook production - parked epic
 
 User request on 2026-09-13: retain a plan for finished, offline-produced audiobooks

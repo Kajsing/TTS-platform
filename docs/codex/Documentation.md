@@ -4,6 +4,13 @@ This file is the live status log and shared memory for future Codex loops.
 
 ## Current Status
 
+- Planned Reader story collections (2026-12-06). The owner wants one entry per
+  story, with the existing 900,000-character parts hidden in normal use. The
+  proposed design groups existing documents under a stable story ID and
+  preserves source anchors. The plan stages navigation, cross-part playback
+  and resume, continuation imports, then a reversible pilot for Battlemage and
+  Headquarters. [Story collection plan](../reader_story_collections_plan.md)
+
 - Prepared a 45-second level-matched VoxCPM2 casting review (2026-11-22).
   It contains the three other roles, the original March Hare and three Hare
   alternatives. The four Hare voices read the same two lines with matching
